@@ -43,6 +43,12 @@ Pricing principles:
   levelling a new character, who pay for strong stats they can equip early (high DPS weapon, movement speed
   boots, +skill levels, resistances). The program compares such items only with others of a similar level
   requirement. For endgame items (requirement 65+) the requirement no longer matters.
+- Armour pieces are judged by BASE and DEFENCE first: the base type fixes which defences the piece has (armour,
+  evasion, energy shield or a hybrid) and how high they start, and buyers of each archetype only look at their
+  own defence type. A piece whose defence is far below what top bases reach is a levelling piece however good
+  its other modifiers are; a piece with top defence for its type is a real endgame item. Rough endgame levels
+  at 20% quality (guide / listings): body armour ~1000+ armour or evasion, ~400+ energy shield; helmet ~400+
+  armour or evasion, ~150+ energy shield; hybrids about half of each.
 - A rune / augment socket adds almost nothing (about 1 Exalted). Open affixes add some crafting value.
 - Resistances are supporting value: use the total. Chaos resistance is a valued extra, not a price driver.
 - Attributes adjust the price slightly; they are not a driver (exception: +all attributes on amulets).

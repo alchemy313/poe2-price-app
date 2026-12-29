@@ -507,6 +507,30 @@ class ItemPane extends StatelessWidget {
         ]),
       ),
       const SizedBox(height: 10),
+      if (a.defence != null) ...[
+        Padding(
+          padding: const EdgeInsets.only(left: 17, bottom: 2),
+          child: Row(children: [
+            for (final e in a.defence!.values.entries)
+              Expanded(
+                child: Container(
+                  margin: const EdgeInsets.only(right: 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  color: cRow,
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(t(e.key), style: const TextStyle(color: cTan, fontSize: 11.5, letterSpacing: 1)),
+                    Text('${e.value}', style: const TextStyle(color: cGold, fontSize: 18, fontWeight: FontWeight.w700)),
+                  ]),
+                ),
+              ),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(left: 17, bottom: 2),
+          child: Text(a.defence!.normalized ? t('def_q20', {'q': a.defence!.quality}) : t('def_base'), style: const TextStyle(color: cFaint, fontSize: 11.5)),
+        ),
+        const SizedBox(height: 8),
+      ],
       if (a.dps != null) ...[
         Padding(
           padding: const EdgeInsets.only(left: 17, bottom: 2),
@@ -694,14 +718,14 @@ class ResultPane extends StatelessWidget {
     children.addAll([
       const SizedBox(height: 12),
       Section(t('market'), trailing: Text('${t('tries', {'n': r.tries})} · ${t('found', {'n': r.total})}', style: const TextStyle(color: cDim, fontSize: 12))),
-      if ((r.order.isNotEmpty || r.dpsKey != null || r.reqMax != null) && a != null)
+      if ((r.order.isNotEmpty || r.eqUsed.isNotEmpty || r.reqMax != null) && a != null)
         Padding(
           padding: const EdgeInsets.only(left: 17, bottom: 4),
           child: Wrap(spacing: 2, runSpacing: 2, children: [
             if (r.reqMax != null)
               Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3), color: cRow, child: Text(t('req_chip', {'n': r.reqMax}), style: const TextStyle(fontSize: 12, color: cGold, fontWeight: FontWeight.w700))),
-            if (r.dpsKey != null && r.dpsMin != null)
-              Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3), color: cRow, child: Text('${t(r.dpsKey!)}  ≥ ${r.dpsMin}', style: const TextStyle(fontSize: 12, color: cGold, fontWeight: FontWeight.w700))),
+            for (final e in r.eqUsed.entries)
+              Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3), color: cRow, child: Text('${t(e.key)}  ≥ ${e.value}', style: const TextStyle(fontSize: 12, color: cGold, fontWeight: FontWeight.w700))),
             for (final (n, i) in r.order.indexed)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -724,6 +748,8 @@ class ResultPane extends StatelessWidget {
             SizedBox(width: 110, child: Text(l.amount == null ? '?' : '${_trim(l.amount!)} ${strings.containsKey('cur_${l.currency}') ? t('cur_${l.currency}') : (l.currency ?? '?')}', style: const TextStyle(color: cGold, fontWeight: FontWeight.w700))),
             SizedBox(width: 86, child: Text(app.money(l.exalted), style: const TextStyle(color: cDim, fontSize: 12.5))),
             Expanded(child: Text(l.name, overflow: TextOverflow.ellipsis)),
+            if (l.ar != null || l.ev != null || l.es != null)
+              Padding(padding: const EdgeInsets.only(right: 10), child: Text([if ((l.ar ?? 0) > 0) '${t('ar')} ${l.ar}', if ((l.ev ?? 0) > 0) '${t('ev')} ${l.ev}', if ((l.es ?? 0) > 0) '${t('es')} ${l.es}'].join(' · '), style: const TextStyle(color: cTan, fontSize: 12))),
             if (l.dps != null) Padding(padding: const EdgeInsets.only(right: 10), child: Text('${(l.pdps ?? 0).round()} + ${(l.edps ?? 0).round()} = ${l.dps!.round()}', style: const TextStyle(color: cTan, fontSize: 12))),
             Text('${l.ilvl ?? ''}', style: const TextStyle(color: cFaint, fontSize: 12)),
           ]),

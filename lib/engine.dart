@@ -74,6 +74,28 @@ class Stat {
   Map<String, dynamic> toJson() => {'mod': mod, 'id': id, 'min': min, 'importance': importance, 'why': why};
 }
 
+/// 防具的護甲 / 閃避 / 能量護盾,算法和官方集市一致(用真實掛單對過,誤差 ±1):
+/// 一律換算成 20% 品質,品質是乘算。底材決定有哪幾種防禦、基礎值多高。
+class Defence {
+  Defence(this.ar, this.ev, this.es, this.quality, this.raw);
+  final int ar, ev, es, quality;
+  final Map<String, int> raw; // 裝備上印的原始數值
+  bool get normalized => quality < 20;
+  Map<String, int> get values => {if (ar > 0) 'ar': ar, if (ev > 0) 'ev': ev, if (es > 0) 'es': es};
+
+  static Defence? from(Map<String, dynamic> item) {
+    final c = '${item['category']}';
+    if (!c.startsWith('armour.') || c == 'armour.quiver') return null;
+    final p = (item['props'] as Map?) ?? const {};
+    final q = ((item['quality'] as num?) ?? 0).toInt().clamp(0, 100);
+    final k = q < 20 ? 1.2 / (1 + q / 100) : 1.0;
+    int v(String key) => ((p[key] as num?) ?? 0).round();
+    final raw = {'ar': v('ar'), 'ev': v('ev'), 'es': v('es')};
+    if (raw.values.every((x) => x <= 0)) return null;
+    return Defence((raw['ar']! * k).round(), (raw['ev']! * k).round(), (raw['es']! * k).round(), q, raw);
+  }
+}
+
 class Analysis {
   Analysis(this.item, this.mods, this.stats, this.summary, this.useName, this.equipment);
   Map<String, dynamic> item;
@@ -83,6 +105,7 @@ class Analysis {
   bool useName;
   Map<String, dynamic> equipment;
   WeaponDps? dps; // 武器才有
+  Defence? defence; // 防具才有
 }
 
 class Listing {
@@ -93,6 +116,7 @@ class Listing {
   String name;
   int? ilvl;
   double? pdps, edps, dps; // 集市算好的 DPS(武器才有)
+  int? ar, ev, es; // 集市算好的防禦值(防具才有)
 }
 
 /// 武器 DPS,算法和官方集市一致(用真實掛單逐件對過):
@@ -149,8 +173,7 @@ class PriceResult {
   String url;
   Map<String, double> rates;
   bool rateLive;
-  String? dpsKey; // 武器用哪種 DPS 當條件
-  num? dpsMin;
+  Map<String, num> eqUsed = {}; // 實際用的數值條件:pdps / edps / dps / ar / ev / es → 下限
   int? reqMax; // 需求等級上限(練級裝才有)
   bool instant = false; // 掛單是不是都可直接購買(是的話價格就是真的)
 }
@@ -159,6 +182,7 @@ final _num = RegExp(r'[-+]?\d+(?:\.\d+)?');
 final _tag = RegExp(r'\[[^\]|]*\|([^\]]*)\]');
 final _rollRange = RegExp(r'(-?\d+(?:\.\d+)?)\(\s*(-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)\s*\)');
 final _notAMod = RegExp(r'物品等級|物品等级|Item Level|^品質|^品质|^Quality|^需求|^Requires|^等級[:：]|^Level[:：]', caseSensitive: false); // 屬性欄、需求欄不是詞綴
+final _insideDefence = RegExp(r'increased (Armour|Evasion|Energy Shield)|to Armour|to Evasion Rating|to maximum Energy Shield', caseSensitive: false); // 這些已經算進防具的防禦值
 final _insideDps = RegExp(r'increased Physical Damage|Adds .* Damage|increased Attack Speed', caseSensitive: false); // 這些已經算進武器 DPS
 final _range = RegExp(r'\(\s*(-?\d+(?:\.\d+)?)\s*[—–-]\s*(-?\d+(?:\.\d+)?)\s*\)|(-?\d+(?:\.\d+)?)');
 
@@ -170,6 +194,16 @@ String norm(String text) {
 }
 
 /// 兩段文字的相似度 0–1(編輯距離)。
+const _stopWords = {'to', 'of', 'the', 'a', 'an', 'with', 'your', 'you'};
+
+/// 用詞相同就算同一句(「# spirit」和「# to spirit」),給模型翻譯時漏掉的小詞留餘地。
+double wordSimilarity(String a, String b) {
+  Set<String> words(String s) => s.split(RegExp(r'[^a-z#%]+')).where((w) => w.isNotEmpty && !_stopWords.contains(w)).toSet();
+  final x = words(a), y = words(b);
+  if (x.isEmpty || y.isEmpty) return 0;
+  return x.intersection(y).length / x.union(y).length;
+}
+
 /// 階級好壞 0–1:T1(最好)= 1,最低階接近 0。
 double tierGoodness(int tier, int tierMax) => tierMax <= 0 ? 0 : ((tierMax - tier + 1) / tierMax).clamp(0.0, 1.0);
 
@@ -351,7 +385,8 @@ Number the groups that contain modifiers 1, 2, 3... from top to bottom and give 
 The header, the properties (item level, quality, damage, armour...) and the requirements are NOT modifiers:
 never list a line like "Crossbow: Item Level 53" or "Requires: Level 48".
 Rules: list EVERY modifier line, in the order shown. Translate names and modifier lines to the official English
-wording used by the game, do not paraphrase. props are the numbers printed on the item (armour=ar, evasion=ev,
+wording used by the game, do not paraphrase (for example "+48 to Spirit", "+134 to maximum Life", "+24% to
+Cold Resistance", "25% increased Movement Speed", "+2 to Level of all Projectile Skills"). props are the numbers printed on the item (armour=ar, evasion=ev,
 energy shield=es). For weapons copy the damage ranges and Attacks per Second EXACTLY as printed in the
 properties block into "weapon" (an "Elemental Damage" line lists several ranges: the colour tells the element —
 orange/red fire, blue cold, yellow lightning; if unsure put them in any elemental slot). Do NOT compute DPS.
@@ -437,8 +472,9 @@ If this is not a PoE2 item, return {"error": "reason"}.''';
     for (final grp in kindGroups[m.kind] ?? const ['explicit']) {
       for (final e in idx[grp] ?? const <List<String>>[]) {
         final n = e[2];
-        if ((n.length - target.length).abs() > max(12, target.length ~/ 2)) continue;
-        final s = similarity(n, target);
+        if ((n.length - target.length).abs() > max(14, target.length ~/ 2)) continue;
+        final lev = similarity(n, target), w = wordSimilarity(n, target) * 0.97;
+        final s = lev > w ? lev : w;
         if (s >= 0.6) scored.add({'id': e[0], 'text': e[1], 'score': (s * 1000).round() / 1000});
       }
     }
@@ -671,6 +707,10 @@ If this is not a PoE2 item, return {"error": "reason"}.''';
     if (wd != null) {
       item['props'] = {...((item['props'] as Map?) ?? const {}), 'pdps': wd.pdps, 'edps': wd.edps, 'dps': wd.dps};
     }
+    final df = Defence.from(item);
+    if (df != null) {
+      item['props'] = {...((item['props'] as Map?) ?? const {}), ...df.values, 'defence_at_quality': 20};
+    }
     final idx = await statIndex();
     _fixKinds(mods, idx);
     for (final m in mods) {
@@ -720,7 +760,8 @@ If this is not a PoE2 item, return {"error": "reason"}.''';
       if (i is! int || i < 0 || i >= mods.length || stats.any((x) => x.mod == i)) continue;
       stats.add(Stat(mod: i, id: s['id'] as String?, min: s['min'] as num?, importance: (s['importance'] as num?)?.toInt() ?? 2, why: '${s['why'] ?? ''}'));
     }
-    return Analysis(item, mods, stats, '${plan['summary'] ?? ''}', plan['use_name'] == true, (plan['equipment'] as Map?)?.cast<String, dynamic>() ?? {})..dps = wd;
+    return Analysis(item, mods, stats, '${plan['summary'] ?? ''}', plan['use_name'] == true, (plan['equipment'] as Map?)?.cast<String, dynamic>() ?? {})..dps = wd
+      ..defence = df;
   }
 
   /// T1 最好。mx 是這條詞綴總共有幾階。
@@ -755,6 +796,11 @@ Rules:
   ALWAYS filters by DPS. Do NOT list modifiers already inside DPS (increased physical damage, added damage,
   attack speed). List only what DPS does not capture: skill levels, critical hit chance / damage,
   "% increased Elemental Damage with Attacks", spirit and similar. An empty list is fine for a plain weapon.
+- Armour pieces (body, helmet, gloves, boots, shield, focus): the program reads the base type and the armour /
+  evasion / energy shield values (item.props ar / ev / es, normalised to 20% quality like the trade site) and
+  ALWAYS filters by them. Do NOT list the modifiers already inside those values ("% increased Armour / Evasion
+  / Energy Shield" and flat "+# to Armour / Evasion Rating / maximum Energy Shield" on the piece itself). Judge
+  whether the defence is high for its base and say so in "summary"; list what the defence values do not capture.
 - Uniques: use_name true, and list only the 1-2 rolls that matter (or none).
 - A modifier is valuable when popular builds want it on THIS slot; say in "why" which kind of build pays for
   it. If nothing on the item is in demand, return few or no stats and say so in "summary".
@@ -876,12 +922,16 @@ Write "why" and "summary" in $_langName. League: $league.''';
     var useName = a.useName && '${a.item['name'] ?? ''}'.isNotEmpty;
     var equipment = Map<String, dynamic>.from(a.equipment);
     final wd = a.dps;
-    String? dpsKey; // 這把武器該比哪一種 DPS
-    if (wd != null && !useName) {
-      // 物理或元素佔六成以上就比那一種,否則比總 DPS;下限先取 90%
-      dpsKey = wd.pdps >= wd.dps * 0.6 ? 'pdps' : (wd.edps >= wd.dps * 0.6 ? 'edps' : 'dps');
-      final v = {'pdps': wd.pdps, 'edps': wd.edps, 'dps': wd.dps}[dpsKey]!;
-      equipment = {dpsKey: {'min': (v * 0.9).floor()}};
+    final target = <String, num>{}; // 這件裝備自己的數值:武器比 DPS,防具比護甲 / 閃避 / 能量護盾
+    if (!useName) {
+      if (wd != null) {
+        // 物理或元素佔六成以上就比那一種,否則比總 DPS
+        final k = wd.pdps >= wd.dps * 0.6 ? 'pdps' : (wd.edps >= wd.dps * 0.6 ? 'edps' : 'dps');
+        target[k] = {'pdps': wd.pdps, 'edps': wd.edps, 'dps': wd.dps}[k]!;
+      } else if (a.defence != null) {
+        target.addAll(a.defence!.values);
+      }
+      if (target.isNotEmpty) equipment = {for (final e in target.entries) e.key: {'min': (e.value * 0.9).floor()}}; // 下限先取 90%
     }
     final lg = Uri.encodeComponent(league);
     Map<String, dynamic> r = {};
@@ -890,7 +940,7 @@ Write "why" and "summary" in $_langName. League: $league.''';
     // 收緊的順序:先把下限提到裝備的實際數值,再依階級高低把其他屬性一條條加進來。
     final extras = [
       for (var i = 0; i < a.mods.length; i++)
-        if (!order.contains(i) && a.mods[i].tier != null && (a.mods[i].tierMax ?? 0) > 0 && a.mods[i].value != null && searchable(a, i) != null && valid.contains(searchable(a, i)) && !(a.dps != null && _insideDps.hasMatch(a.mods[i].en)) && tierGoodness(a.mods[i].tier!, a.mods[i].tierMax!) >= 0.5) i // 低階詞綴不拿來收緊
+        if (!order.contains(i) && a.mods[i].tier != null && (a.mods[i].tierMax ?? 0) > 0 && a.mods[i].value != null && searchable(a, i) != null && valid.contains(searchable(a, i)) && !(a.dps != null && _insideDps.hasMatch(a.mods[i].en)) && !(a.defence != null && _insideDefence.hasMatch(a.mods[i].en)) && tierGoodness(a.mods[i].tier!, a.mods[i].tierMax!) >= 0.5) i // 低階詞綴不拿來收緊
     ]..sort((x, y) => tierGoodness(a.mods[y].tier!, a.mods[y].tierMax!).compareTo(tierGoodness(a.mods[x].tier!, a.mods[x].tierMax!)));
     int? reqMax = useReq && !useName ? reqCap(a.item) : null;
     final auto = <int>[];
@@ -924,10 +974,9 @@ Write "why" and "summary" in $_langName. League: $league.''';
               changed = true;
             }
           }
-          if (dpsKey != null) {
-            final v = {'pdps': wd!.pdps, 'edps': wd.edps, 'dps': wd.dps}[dpsKey]!;
-            if ((equipment[dpsKey]['min'] as num) < (v * 0.97).floor()) {
-              equipment[dpsKey] = {'min': (v * 0.97).floor()};
+          for (final e in target.entries) {
+            if ((equipment[e.key]?['min'] as num? ?? 0) < (e.value * 0.97).floor()) {
+              equipment[e.key] = {'min': (e.value * 0.97).floor()};
               changed = true;
             }
           }
@@ -990,7 +1039,10 @@ Write "why" and "summary" in $_langName. League: $league.''';
         final ext = (it['extended'] as Map?) ?? const {};
         listings.add(Listing(amt, cur, (amt != null && rates[cur] != null) ? amt * rates[cur]! : null,
             '${(it['name'] ?? '').toString().isEmpty ? '' : '${it['name']} '}${it['typeLine'] ?? ''}', (it['ilvl'] as num?)?.toInt(),
-            pdps: (ext['pdps'] as num?)?.toDouble(), edps: (ext['edps'] as num?)?.toDouble(), dps: (ext['dps'] as num?)?.toDouble()));
+            pdps: (ext['pdps'] as num?)?.toDouble(), edps: (ext['edps'] as num?)?.toDouble(), dps: (ext['dps'] as num?)?.toDouble())
+          ..ar = (ext['ar'] as num?)?.toInt()
+          ..ev = (ext['ev'] as num?)?.toInt()
+          ..es = (ext['es'] as num?)?.toInt());
       }
       await Future.delayed(const Duration(milliseconds: 600));
     }
@@ -1007,12 +1059,13 @@ Write "why" and "summary" in $_langName. League: $league.''';
             'item': a.item,
             'why_valuable': a.summary,
             if (reqMax != null) 'compared_only_with_items_requiring_level_at_most': reqMax,
-            if (a.dps != null) 'my_weapon_dps': {'pdps': a.dps!.pdps, 'edps': a.dps!.edps, 'dps': a.dps!.dps, 'compared_by': dpsKey},
+            if (a.dps != null) 'my_weapon_dps': {'pdps': a.dps!.pdps, 'edps': a.dps!.edps, 'dps': a.dps!.dps, 'compared_by': target.keys.toList()},
+            if (a.defence != null) 'my_defence_at_20_quality': a.defence!.values,
             'valuable_mods': [for (final s in stats) {...s.toJson(), 'text': a.mods[s.mod].en, 'tier': a.mods[s.mod].tier, 'tier_count': a.mods[s.mod].tierMax}],
             'searches_tried': tries,
             'search_was': tightened ? 'tightened because too many matches' : (tries > 1 ? 'relaxed because too few matches' : 'first try'),
             'total_matching': r['total'],
-            'listings_cheapest_first': [for (final l in listings.take(12)) {'amount': l.amount, 'currency': l.currency, 'exalted': l.exalted, 'name': l.name, 'ilvl': l.ilvl, if (l.dps != null) 'pdps': l.pdps, if (l.dps != null) 'edps': l.edps, if (l.dps != null) 'dps': l.dps}],
+            'listings_cheapest_first': [for (final l in listings.take(12)) {'amount': l.amount, 'currency': l.currency, 'exalted': l.exalted, 'name': l.name, 'ilvl': l.ilvl, if (l.dps != null) 'pdps': l.pdps, if (l.dps != null) 'edps': l.edps, if (l.dps != null) 'dps': l.dps, if (l.ar != null) 'ar': l.ar, if (l.ev != null) 'ev': l.ev, if (l.es != null) 'es': l.es}],
           })
         },
       ], stage: 'verdict') as Map<String, dynamic>;
@@ -1020,10 +1073,9 @@ Write "why" and "summary" in $_langName. League: $league.''';
     }
     return PriceResult(listings, (r['total'] as num?)?.toInt() ?? 0, tries, {for (final s in stats) s.mod: s.min}, usedOrder, verdict,
         'https://www.pathofexile.com/trade2/search/poe2/$lg/${r['id'] ?? ''}', rates, live.isNotEmpty)
-      ..dpsKey = dpsKey
+      ..eqUsed = {for (final e in equipment.entries) if (e.value is Map && e.value['min'] is num) e.key: e.value['min'] as num}
       ..reqMax = reqMax
-      ..instant = status == 'securable'
-      ..dpsMin = dpsKey == null ? null : (equipment[dpsKey] is Map ? equipment[dpsKey]['min'] as num? : null);
+      ..instant = status == 'securable';
   }
 
   String _verdictPrompt(Map<String, double> rates, bool instant) => '''
