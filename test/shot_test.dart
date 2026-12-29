@@ -22,7 +22,7 @@ Analysis sampleAnalysis() {
         ..tierMax = maxes[i]
         ..candidates = [{'id': 'explicit.stat_$i', 'text': '', 'score': 1.0}]
   ];
-  return Analysis({'rarity': 'rare', 'name': '', 'base_type': 'Jade Amulet', 'ilvl': 81, 'category': 'accessory.amulet'}, mods,
+  return Analysis({'rarity': 'rare', 'name': '', 'base_type': 'Jade Amulet', 'ilvl': 81, 'category': 'accessory.amulet', 'base_known': true}, mods,
       [Stat(mod: 3, id: 'explicit.stat_3', min: 2, why: '弓弩技能的核心詞綴'), Stat(mod: 2, id: 'explicit.stat_2', min: 113, why: 'T2 高階生命')],
       '+2 投射物技能等級配高生命,弓弩職業的熱門項鍊。', false, {});
 }
@@ -60,6 +60,14 @@ void main() {
     app.refresh();
     await t.pump();
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/3_result.png'));
+    final ctx = t.element(find.byType(Home));
+    showDialog<bool>(context: ctx, builder: (_) => ClipPreview(app, File('test/sample_item.txt').readAsStringSync()));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/5_clip_confirm.png'));
+    Navigator.of(ctx).pop();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
     await t.tap(find.text('設定'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 400));

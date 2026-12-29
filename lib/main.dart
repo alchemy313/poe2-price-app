@@ -23,7 +23,13 @@ const cTan = Color(0xFFA38D6D), cCream = Color(0xFFFFF8E1), cGold = Color(0xFFE9
 const cBrown = Color(0xFF5A3806), cBrownHi = Color(0xFF8A5609), cNavy = Color(0xFF0F304D), cNavyHi = Color(0xFF4C4C7D);
 const cMod = Color(0xFF8888FF), cRare = Color(0xFFFFFF77), cUnique = Color(0xFFAF6025);
 const cGood = Color(0xFF7FBF7A), cWarn = Color(0xFFD9A441), cBad = Color(0xFFC8553D);
-const fallbackFonts = ['PingFang TC', 'PingFang SC', 'Microsoft JhengHei UI', 'Microsoft JhengHei', 'Microsoft YaHei'];
+// 字體:Windows 用微軟雅黑 UI(筆畫比正黑體粗、小字清楚,繁簡都有),macOS 用蘋方。
+const fallbackFonts = ['Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'PingFang TC', 'Microsoft JhengHei UI', 'Segoe UI'];
+final String? baseFont = Platform.isWindows ? 'Microsoft YaHei UI' : null;
+// Windows 上小字容易發糊,整體放大一成
+final double textScale = Platform.isWindows ? 1.1 : 1.0;
+
+final navKey = GlobalKey<NavigatorState>(); // 讓快捷鍵觸發的動作也能跳出視窗
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -63,6 +69,7 @@ class AppState extends ChangeNotifier {
   String statusKey = 'ready';
   bool showAll = false;
   bool useReq = true; // 搜尋時要不要限制需求等級
+  bool useBase = true; // 搜尋時要不要鎖定同底材
 
   bool get hans => cfg['lang'] == 'zh-Hans';
   String t(String k, [Map<String, Object?> args = const {}]) {
@@ -129,6 +136,7 @@ class AppState extends ChangeNotifier {
     order = [];
     showAll = false;
     useReq = true;
+    useBase = true;
     engine.resetUsage();
     step = 1;
     statusKey = 's1';
@@ -154,10 +162,25 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  bool _confirming = false;
+
   Future<void> fromClipboard() async {
-    if (busy) return;
+    if (busy || _confirming) return;
     final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
     if (text.trim().length < 20) return _fail(AppError('clip'));
+    // 先把剪貼簿裡的內容排好給使用者看,確認了才花錢估價
+    final ctx = navKey.currentContext;
+    if (ctx != null) {
+      _confirming = true;
+      try {
+        await windowManager.show();
+        await windowManager.focus();
+      } catch (_) {}
+      // ignore: use_build_context_synchronously
+      final ok = await showDialog<bool>(context: ctx, builder: (_) => ClipPreview(this, text));
+      _confirming = false;
+      if (ok != true) return;
+    }
     await _analyze(text: text);
   }
 
@@ -222,7 +245,7 @@ class AppState extends ChangeNotifier {
     statusKey = 's3';
     notifyListeners();
     try {
-      result = await engine.evaluate(a, List.of(order), useReq: useReq, progress: (s) {
+      result = await engine.evaluate(a, List.of(order), useReq: useReq, useBase: useBase, progress: (s) {
         step = s;
         statusKey = 's$s';
         notifyListeners();
@@ -277,16 +300,19 @@ class PriceApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
+      navigatorKey: navKey,
       title: 'PoE2 估價小幫手',
       theme: ThemeData(
         brightness: Brightness.dark,
         scaffoldBackgroundColor: cBg,
+        fontFamily: baseFont,
         fontFamilyFallback: fallbackFonts,
         textTheme: const TextTheme(bodyMedium: TextStyle(fontSize: 13, color: cTxt, height: 1.45)),
         colorScheme: const ColorScheme.dark(primary: cGold, surface: Color(0xFF0A0A0A)),
         scrollbarTheme: const ScrollbarThemeData(thumbColor: WidgetStatePropertyAll(cLine), thickness: WidgetStatePropertyAll(6)),
         tooltipTheme: const TooltipThemeData(decoration: BoxDecoration(color: Colors.black, border: Border.fromBorderSide(BorderSide(color: cLine))), textStyle: TextStyle(color: cTxt, fontSize: 12)),
       ),
+      builder: (context, child) => MediaQuery(data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)), child: child!),
       home: ListenableBuilder(listenable: app, builder: (context, _) => Home(app)),
     );
   }
@@ -312,23 +338,26 @@ class Home extends StatelessWidget {
             Text(t(app.statusKey), style: TextStyle(color: app.statusKey == 'failed' ? cBad : cTan, fontSize: 12.5)),
           ]),
         ),
-        // 頁籤列(動作)
+        // 三個入口:做成一般按鈕(不是頁籤),按了就執行
         Padding(
-          padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 12),
           child: Row(children: [
-            TabBtn(icon: Icons.crop_free, label: '${t('a_shot')}  ${hotkeyLabel(app.hotkey('shot'))}', active: true, onTap: app.busy ? null : app.capture),
-            TabBtn(icon: Icons.content_paste, label: '${t('a_clip')}  ${hotkeyLabel(app.hotkey('clip'))}', onTap: app.busy ? null : app.fromClipboard),
-            TabBtn(icon: Icons.image_outlined, label: t('a_file'), onTap: app.busy ? null : app.fromFile),
+            ActionBtn(icon: Icons.crop_free, label: t('a_shot'), hotkey: hotkeyLabel(app.hotkey('shot')), primary: true, onTap: app.busy ? null : app.capture),
+            const SizedBox(width: 8),
+            ActionBtn(icon: Icons.content_paste, label: t('a_clip'), hotkey: hotkeyLabel(app.hotkey('clip')), onTap: app.busy ? null : app.fromClipboard),
+            const SizedBox(width: 8),
+            ActionBtn(icon: Icons.image_outlined, label: t('a_file'), onTap: app.busy ? null : app.fromFile),
             const Spacer(),
-            TabBtn(label: app.hans ? '繁體' : '简体', onTap: () => app.setLang(app.hans ? 'zh-Hant' : 'zh-Hans')),
-            TabBtn(icon: Icons.settings, label: t('settings'), onTap: () => showDialog(context: context, builder: (_) => SettingsDialog(app))),
+            ActionBtn(label: app.hans ? '繁體' : '简体', small: true, onTap: () => app.setLang(app.hans ? 'zh-Hant' : 'zh-Hans')),
+            const SizedBox(width: 8),
+            ActionBtn(icon: Icons.settings, label: t('settings'), small: true, onTap: () => showDialog(context: context, builder: (_) => SettingsDialog(app))),
           ]),
         ),
         // 內容面板
         Expanded(
           child: Container(
             margin: const EdgeInsets.fromLTRB(18, 0, 18, 16),
-            decoration: const BoxDecoration(color: cPanel, border: Border(top: BorderSide(color: cBrownHi, width: 2))),
+            decoration: BoxDecoration(color: cPanel, border: Border.all(color: cRow)),
             child: LayoutBuilder(builder: (context, c) {
               final left = SingleChildScrollView(padding: const EdgeInsets.all(14), child: ItemPane(app));
               final right = SingleChildScrollView(padding: const EdgeInsets.all(14), child: ResultPane(app));
@@ -346,35 +375,52 @@ extension on Widget {
   Widget pad(double v) => Padding(padding: EdgeInsets.all(v), child: this);
 }
 
-/// 集市頁籤樣式的按鈕:深灰底,選中或滑過是棕色。
-class TabBtn extends StatefulWidget {
-  const TabBtn({super.key, this.icon, required this.label, this.onTap, this.active = false});
+/// 一般按鈕:有邊框、有按下去的感覺;主要動作用深藍底,快捷鍵顯示在右邊的小格裡。
+class ActionBtn extends StatefulWidget {
+  const ActionBtn({super.key, this.icon, required this.label, this.hotkey, this.onTap, this.primary = false, this.small = false});
   final IconData? icon;
   final String label;
+  final String? hotkey;
   final VoidCallback? onTap;
-  final bool active;
+  final bool primary, small;
   @override
-  State<TabBtn> createState() => _TabBtnState();
+  State<ActionBtn> createState() => _ActionBtnState();
 }
 
-class _TabBtnState extends State<TabBtn> {
-  bool hover = false;
+class _ActionBtnState extends State<ActionBtn> {
+  bool hover = false, down = false;
   @override
   Widget build(BuildContext context) {
-    final on = (widget.active || hover) && widget.onTap != null;
+    final off = widget.onTap == null;
+    final bg = off
+        ? cRow2
+        : widget.primary
+            ? (down ? const Color(0xFF0B243A) : (hover ? const Color(0xFF16446F) : cNavy))
+            : (down ? const Color(0xFF101214) : (hover ? const Color(0xFF2A2E33) : cRow));
+    final edge = off ? cRow : (widget.primary ? cNavyHi : (hover ? cBrownHi : cLine));
+    final fg = off ? cFaint : (widget.primary || hover ? Colors.white : cTxt);
     return MouseRegion(
-      cursor: widget.onTap == null ? SystemMouseCursors.basic : SystemMouseCursors.click,
+      cursor: off ? SystemMouseCursors.basic : SystemMouseCursors.click,
       onEnter: (_) => setState(() => hover = true),
-      onExit: (_) => setState(() => hover = false),
+      onExit: (_) => setState(() => hover = down = false),
       child: GestureDetector(
+        onTapDown: (_) => setState(() => down = true),
+        onTapUp: (_) => setState(() => down = false),
+        onTapCancel: () => setState(() => down = false),
         onTap: widget.onTap,
         child: Container(
-          margin: const EdgeInsets.only(right: 2),
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
-          decoration: BoxDecoration(color: on ? cBrown : const Color(0xFF16181B), border: Border.all(color: on ? cBrownHi : Colors.black)),
+          padding: EdgeInsets.symmetric(horizontal: widget.small ? 12 : 16, vertical: widget.small ? 7 : 9),
+          decoration: BoxDecoration(color: bg, border: Border.all(color: edge), borderRadius: BorderRadius.circular(4), boxShadow: off || down ? null : const [BoxShadow(color: Colors.black54, blurRadius: 3, offset: Offset(0, 1))]),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (widget.icon != null) Padding(padding: const EdgeInsets.only(right: 6), child: Icon(widget.icon, size: 14, color: widget.onTap == null ? cFaint : cTxt)),
-            Text(widget.label, style: TextStyle(color: widget.onTap == null ? cFaint : (on ? cCream : cTxt), fontSize: 12.5, fontWeight: FontWeight.w600, letterSpacing: .6)),
+            if (widget.icon != null) Padding(padding: const EdgeInsets.only(right: 7), child: Icon(widget.icon, size: widget.small ? 15 : 17, color: fg)),
+            Text(widget.label, style: TextStyle(color: fg, fontSize: widget.small ? 13 : 14, fontWeight: FontWeight.w700)),
+            if (widget.hotkey != null)
+              Container(
+                margin: const EdgeInsets.only(left: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(color: Colors.black38, borderRadius: BorderRadius.circular(3), border: Border.all(color: Colors.white24)),
+                child: Text(widget.hotkey!, style: TextStyle(color: off ? cFaint : cGold, fontSize: 12, fontWeight: FontWeight.w700)),
+              ),
           ]),
         ),
       ),
@@ -428,7 +474,7 @@ class Cell extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 6),
       alignment: Alignment.center,
       color: bg,
-      child: Text(label, style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700)),
+      child: Text(label, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w700)),
     );
     if (onTap != null) w = MouseRegion(cursor: SystemMouseCursors.click, child: GestureDetector(onTap: onTap, child: w));
     return tip == null ? w : Tooltip(message: tip!, child: w);
@@ -518,7 +564,7 @@ class ItemPane extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                   color: cRow,
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(t(e.key), style: const TextStyle(color: cTan, fontSize: 11.5, letterSpacing: 1)),
+                    Text(t(e.key), style: const TextStyle(color: cTan, fontSize: 12, letterSpacing: 1)),
                     Text('${e.value}', style: const TextStyle(color: cGold, fontSize: 18, fontWeight: FontWeight.w700)),
                   ]),
                 ),
@@ -527,7 +573,7 @@ class ItemPane extends StatelessWidget {
         ),
         Padding(
           padding: const EdgeInsets.only(left: 17, bottom: 2),
-          child: Text(a.defence!.normalized ? t('def_q20', {'q': a.defence!.quality}) : t('def_base'), style: const TextStyle(color: cFaint, fontSize: 11.5)),
+          child: Text(a.defence!.normalized ? t('def_q20', {'q': a.defence!.quality}) : t('def_base'), style: const TextStyle(color: cFaint, fontSize: 12)),
         ),
         const SizedBox(height: 8),
       ],
@@ -542,7 +588,7 @@ class ItemPane extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                   color: cRow,
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(t(k), style: const TextStyle(color: cTan, fontSize: 11.5, letterSpacing: 1)),
+                    Text(t(k), style: const TextStyle(color: cTan, fontSize: 12, letterSpacing: 1)),
                     Text(v.toStringAsFixed(1), style: TextStyle(color: k == 'dps' ? cGold : cTxt, fontSize: 18, fontWeight: FontWeight.w700)),
                   ]),
                 ),
@@ -555,10 +601,27 @@ class ItemPane extends StatelessWidget {
               a.dps!.normalized
                   ? t('q20', {'q': a.dps!.quality, 'raw': a.dps!.pdpsRaw.toStringAsFixed(1)})
                   : t('dps_formula', {'aps': a.dps!.aps}),
-              style: const TextStyle(color: cFaint, fontSize: 11.5)),
+              style: const TextStyle(color: cFaint, fontSize: 12)),
         ),
         const SizedBox(height: 8),
       ],
+      if (rar != 'unique')
+        Bar(
+          color: cRow2,
+          pad: const EdgeInsets.fromLTRB(10, 0, 2, 0),
+          child: Row(children: [
+            Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Text('${t('base')} ${it['base_type'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w700))),
+            const SizedBox(width: 10),
+            Expanded(
+                child: Text(it['base_known'] != true ? t('base_unknown') : (app.useBase ? t('base_on') : t('base_off')),
+                    style: TextStyle(color: it['base_known'] == true && app.useBase ? cTan : cFaint, fontSize: 12))),
+            if (it['base_known'] == true && !app.busy)
+              Cell(app.useBase ? '✕' : '＋', onTap: () {
+                app.useBase = !app.useBase;
+                app.refresh();
+              }),
+          ]),
+        ),
       if (it['req_level'] is num)
         Bar(
           color: cRow2,
@@ -589,7 +652,7 @@ class ItemPane extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(a.mods[i].text, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  Text(a.mods[i].text, style: const TextStyle(fontWeight: FontWeight.w700)),
                   if ((why[i] ?? '').isNotEmpty) Text(why[i]!, style: const TextStyle(color: cTan, fontSize: 12)),
                 ]),
               ),
@@ -629,7 +692,7 @@ class ItemPane extends StatelessWidget {
           WideBtn(label: t('another'), navy: false, onTap: app.busy ? null : app.reset),
         ]),
       ),
-      Padding(padding: const EdgeInsets.only(left: 17, top: 8), child: Text(t('edit'), style: const TextStyle(color: cFaint, fontSize: 11.5))),
+      Padding(padding: const EdgeInsets.only(left: 17, top: 8), child: Text(t('edit'), style: const TextStyle(color: cFaint, fontSize: 12))),
     ]);
   }
 }
@@ -693,7 +756,7 @@ class ResultPane extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             color: cRow,
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(label, style: const TextStyle(color: cTan, fontSize: 11.5, letterSpacing: 1)),
+              Text(label, style: const TextStyle(color: cTan, fontSize: 12, letterSpacing: 1)),
               Text(value, style: TextStyle(color: color, fontSize: size, fontWeight: FontWeight.w700)),
             ])));
     final v = r.verdict;
@@ -718,10 +781,14 @@ class ResultPane extends StatelessWidget {
     children.addAll([
       const SizedBox(height: 12),
       Section(t('market'), trailing: Text('${t('tries', {'n': r.tries})} · ${t('found', {'n': r.total})}', style: const TextStyle(color: cDim, fontSize: 12))),
-      if ((r.order.isNotEmpty || r.eqUsed.isNotEmpty || r.reqMax != null) && a != null)
+      if ((r.order.isNotEmpty || r.eqUsed.isNotEmpty || r.reqMax != null || r.base != null || r.baseDropped) && a != null)
         Padding(
           padding: const EdgeInsets.only(left: 17, bottom: 4),
           child: Wrap(spacing: 2, runSpacing: 2, children: [
+            if (r.base != null)
+              Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3), color: cRow, child: Text('${t('base')}  ${r.base}', style: const TextStyle(fontSize: 12, color: cGold, fontWeight: FontWeight.w700))),
+            if (r.baseDropped)
+              Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3), foregroundDecoration: BoxDecoration(border: Border.all(color: cRow)), child: Text(t('base_dropped'), style: const TextStyle(fontSize: 12, color: cWarn))),
             if (r.reqMax != null)
               Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3), color: cRow, child: Text(t('req_chip', {'n': r.reqMax}), style: const TextStyle(fontSize: 12, color: cGold, fontWeight: FontWeight.w700))),
             for (final e in r.eqUsed.entries)
@@ -769,7 +836,7 @@ class ResultPane extends StatelessWidget {
       ),
       Padding(
         padding: const EdgeInsets.only(left: 17, top: 10),
-        child: Text(t('rates', {'s': r.rateLive ? t('live') : t('manual'), 'd': _trim(r.rates['divine']!), 'c': _trim(r.rates['chaos']!)}), style: const TextStyle(color: cFaint, fontSize: 11.5)),
+        child: Text(t('rates', {'s': r.rateLive ? t('live') : t('manual'), 'd': _trim(r.rates['divine']!), 'c': _trim(r.rates['chaos']!)}), style: const TextStyle(color: cFaint, fontSize: 12)),
       ),
       Padding(
         padding: const EdgeInsets.only(left: 17, top: 3),
@@ -780,7 +847,7 @@ class ResultPane extends StatelessWidget {
                   'o': app.engine.usage[2],
                   'usd': ((app.engine.usage[0] * 0.3 + app.engine.usage[1] * 0.006 + app.engine.usage[2] * 1.2) / 1e6).toStringAsFixed(4)
                 })}',
-            style: const TextStyle(color: cFaint, fontSize: 11.5)),
+            style: const TextStyle(color: cFaint, fontSize: 12)),
       ),
     ]);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children);
@@ -816,8 +883,116 @@ class _ErrorBoxState extends State<ErrorBox> {
             onTap: () => setState(() => open = !open),
             child: Padding(padding: const EdgeInsets.only(top: 5), child: Text('${open ? '▾' : '▸'} ${app.t('detail')}', style: const TextStyle(color: cFaint, fontSize: 12))),
           ),
-        if (open) SelectableText(e.detail, style: const TextStyle(color: cDim, fontSize: 11.5, fontFamily: 'Menlo', fontFamilyFallback: ['Consolas', 'monospace'])),
+        if (open) SelectableText(e.detail, style: const TextStyle(color: cDim, fontSize: 12, fontFamily: 'Menlo', fontFamilyFallback: ['Consolas', 'monospace'])),
       ]),
+    );
+  }
+}
+
+// ------------------------------------------------------------ 剪貼簿內容確認
+/// 把遊戲裡 Ctrl+C 複製出來的文字排成裝備浮窗的樣子:名稱列、分隔線、屬性置中。
+class ClipPreview extends StatelessWidget {
+  const ClipPreview(this.app, this.text, {super.key});
+  final AppState app;
+  final String text;
+
+  static final _sep = RegExp(r'^\s*-{4,}\s*$');
+  static final _tag = RegExp(r'\s*\((implicit|rune|enchant|crafted|fractured|desecrated|augmented)\)\s*', caseSensitive: false);
+  static final _label = RegExp(r'^([^:：]{1,14})[:：]\s*(.*)$');
+
+  @override
+  Widget build(BuildContext context) {
+    final t = app.t;
+    final sections = <List<String>>[[]];
+    for (final raw in text.replaceAll('\r', '').split('\n')) {
+      final line = raw.trim();
+      if (_sep.hasMatch(line)) {
+        if (sections.last.isNotEmpty) sections.add([]);
+      } else if (line.isNotEmpty) {
+        sections.last.add(line);
+      }
+    }
+    if (sections.last.isEmpty) sections.removeLast();
+    // 第一段是標頭:物品類別、稀有度、名稱
+    final head = sections.isEmpty ? <String>[] : sections.first;
+    var rarity = '';
+    final names = <String>[], meta = <String>[];
+    for (final l in head) {
+      final m = _label.firstMatch(l);
+      if (m != null) {
+        if (RegExp('rarity|稀有度', caseSensitive: false).hasMatch(m[1]!)) rarity = m[2]!.toLowerCase();
+        meta.add(l);
+      } else {
+        names.add(l);
+      }
+    }
+    final isUnique = RegExp('unique|傳奇|传奇').hasMatch(rarity), isRare = RegExp('rare|稀有').hasMatch(rarity), isMagic = RegExp('magic|魔法').hasMatch(rarity);
+    final nameColor = isUnique ? cUnique : (isRare ? cRare : (isMagic ? cMod : cTxt));
+    final headBg = isUnique ? const Color(0xFF3A2410) : (isRare ? const Color(0xFF33300F) : (isMagic ? const Color(0xFF191C3D) : cRow));
+
+    Widget line(String l) {
+      final tag = _tag.firstMatch(l)?.group(1);
+      final body = l.replaceAll(_tag, ' ').trim();
+      final m = _label.firstMatch(body);
+      final isProp = m != null && m[2]!.isNotEmpty;
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 1.5),
+        child: Text.rich(
+          TextSpan(children: [
+            if (isProp) ...[
+              TextSpan(text: '${m[1]}:', style: const TextStyle(color: cDim)),
+              TextSpan(text: ' ${m[2]}', style: const TextStyle(color: cTxt, fontWeight: FontWeight.w700)),
+            ] else if (m != null)
+              TextSpan(text: body, style: const TextStyle(color: cDim))
+            else
+              TextSpan(text: body, style: const TextStyle(color: cMod)),
+            if (tag != null) TextSpan(text: '  $tag', style: const TextStyle(color: cFaint, fontSize: 12)),
+          ]),
+          textAlign: TextAlign.center,
+        ),
+      );
+    }
+
+    return Dialog(
+      backgroundColor: const Color(0xFF0A0A0A),
+      shape: const RoundedRectangleBorder(side: BorderSide(color: cLine)),
+      insetPadding: const EdgeInsets.all(24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Container(color: Colors.black, padding: const EdgeInsets.fromLTRB(16, 11, 16, 11), child: Text(t('clip_title'), style: const TextStyle(color: cGold, fontSize: 15, fontWeight: FontWeight.w700, letterSpacing: 2))),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+              child: Container(
+                decoration: BoxDecoration(color: const Color(0xFF0E1013), border: Border.all(color: nameColor.withValues(alpha: .45))),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Container(
+                    color: headBg,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    child: Text(names.isEmpty ? '?' : names.join('\n'), textAlign: TextAlign.center, style: TextStyle(color: nameColor, fontSize: 16, fontWeight: FontWeight.w700, height: 1.3)),
+                  ),
+                  if (meta.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(meta.join('  ·  '), textAlign: TextAlign.center, style: const TextStyle(color: cFaint, fontSize: 12))),
+                  for (final s in sections.skip(1)) ...[
+                    Padding(padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 6), child: Container(height: 1, color: nameColor.withValues(alpha: .35))),
+                    for (final l in s) Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: line(l)),
+                  ],
+                  const SizedBox(height: 10),
+                ]),
+              ),
+            ),
+          ),
+          Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 0), child: Text(t('clip_hint'), style: const TextStyle(color: cFaint, fontSize: 12))),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+            child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              WideBtn(label: t('cancel'), navy: false, onTap: () => Navigator.pop(context, false)),
+              const SizedBox(width: 6),
+              WideBtn(label: t('clip_ok'), icon: Icons.check, onTap: () => Navigator.pop(context, true)),
+            ]),
+          ),
+        ]),
+      ),
     );
   }
 }
@@ -845,10 +1020,10 @@ class _SettingsState extends State<SettingsDialog> {
         pad: EdgeInsets.zero,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(children: [
-            SizedBox(width: 180, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8), child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)))),
+            SizedBox(width: 180, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8), child: Text(label, style: const TextStyle(fontWeight: FontWeight.w700)))),
             Expanded(child: Container(color: const Color(0xFF0A0A0A), margin: const EdgeInsets.all(2), child: control)),
           ]),
-          if (hint.isNotEmpty) Container(color: cRow2, padding: const EdgeInsets.fromLTRB(10, 3, 10, 5), child: Text(hint, style: const TextStyle(color: cFaint, fontSize: 11.5))),
+          if (hint.isNotEmpty) Container(color: cRow2, padding: const EdgeInsets.fromLTRB(10, 3, 10, 5), child: Text(hint, style: const TextStyle(color: cFaint, fontSize: 12))),
         ]),
       );
 
@@ -878,7 +1053,7 @@ class _SettingsState extends State<SettingsDialog> {
                 padding: const EdgeInsets.symmetric(vertical: 7),
                 alignment: Alignment.center,
                 decoration: BoxDecoration(color: cur == v ? cBrown : cRow, border: Border.all(color: cur == v ? cBrownHi : cRow)),
-                child: Text(label, style: TextStyle(color: cur == v ? cCream : cDim, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                child: Text(label, style: TextStyle(color: cur == v ? cCream : cDim, fontSize: 12.5, fontWeight: FontWeight.w700)),
               ),
             ),
           ),

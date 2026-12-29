@@ -28,6 +28,17 @@ const kindGroups = {
   'desecrated': ['desecrated', 'explicit'], 'fractured': ['fractured', 'explicit'], 'crafted': ['crafted', 'explicit'],
 };
 const _armourSub = ['str', 'dex', 'int', 'str_dex', 'str_int', 'dex_int'];
+/// poe2db 上每個裝備類別的總覽頁:用來把中文底材名對成英文
+const classPages = <String, String>{
+  'accessory.amulet': 'Amulets', 'accessory.ring': 'Rings', 'accessory.belt': 'Belts',
+  'armour.chest': 'Body_Armours', 'armour.helmet': 'Helmets', 'armour.gloves': 'Gloves', 'armour.boots': 'Boots',
+  'armour.shield': 'Shields', 'armour.buckler': 'Bucklers', 'armour.focus': 'Foci', 'armour.quiver': 'Quivers',
+  'weapon.crossbow': 'Crossbows', 'weapon.bow': 'Bows', 'weapon.wand': 'Wands', 'weapon.staff': 'Staves',
+  'weapon.warstaff': 'Quarterstaves', 'weapon.sceptre': 'Sceptres', 'weapon.spear': 'Spears',
+  'weapon.onemace': 'One_Hand_Maces', 'weapon.twomace': 'Two_Hand_Maces', 'weapon.onesword': 'One_Hand_Swords',
+  'weapon.twosword': 'Two_Hand_Swords', 'weapon.oneaxe': 'One_Hand_Axes', 'weapon.twoaxe': 'Two_Hand_Axes',
+  'weapon.dagger': 'Daggers', 'weapon.claw': 'Claws', 'weapon.flail': 'Flails', 'weapon.talisman': 'Talismans',
+};
 final tierPages = <String, List<String>>{
   'accessory.amulet': ['Amulets'], 'accessory.ring': ['Rings'], 'accessory.belt': ['Belts'],
   'armour.chest': [for (final x in _armourSub) 'Body_Armours_$x'],
@@ -175,6 +186,8 @@ class PriceResult {
   bool rateLive;
   Map<String, num> eqUsed = {}; // 實際用的數值條件:pdps / edps / dps / ar / ev / es → 下限
   int? reqMax; // 需求等級上限(練級裝才有)
+  String? base; // 搜尋時鎖定的底材(沒鎖就是 null)
+  bool baseDropped = false; // 同底材找不到,退回同類別
   bool instant = false; // 掛單是不是都可直接購買(是的話價格就是真的)
 }
 
@@ -204,8 +217,21 @@ double wordSimilarity(String a, String b) {
   return x.intersection(y).length / x.union(y).length;
 }
 
+/// 兩句話是不是「換了一個關鍵詞」:各自都有對方沒有的詞(生命 ↔ 盛怒)。這種長得像但不是同一條詞綴。
+bool swappedWord(String a, String b) {
+  Set<String> stems(String s) => s.split(RegExp(r'[^a-z#%]+')).where((w) => w.isNotEmpty && !_stopWords.contains(w)).map((w) => w.length > 5 ? w.substring(0, 5) : w).toSet();
+  final x = stems(a), y = stems(b);
+  return x.difference(y).isNotEmpty && y.difference(x).isNotEmpty;
+}
+
 /// 階級好壞 0–1:T1(最好)= 1,最低階接近 0。
 double tierGoodness(int tier, int tierMax) => tierMax <= 0 ? 0 : ((tierMax - tier + 1) / tierMax).clamp(0.0, 1.0);
+
+/// 中文詞綴的正規化:去掉數值範圍和空白,數字換成 #,簡體常用字轉成繁體寫法不處理(只給繁中用)。
+String normZh(String text) {
+  var t = cleanTags(text).replaceAllMapped(_rollRange, (x) => x[1]!).replaceAll(_num, '#').replaceAll('+#', '#');
+  return t.replaceAll(RegExp(r'\\s+'), '').replaceAll('所有', '全部').toLowerCase();
+}
 
 double similarity(String a, String b) {
   if (a == b) return 1;
@@ -233,7 +259,8 @@ class Engine {
   final String Function(String key) setting; // 讀設定:沒有就回空字串
   final http.Client _http;
   Map<String, List<List<String>>>? _stats; // 組別 → [id, 原文, 正規化]
-  final Map<String, List<String>> _alts = {}; // 詞綴 ID → 同一句話的所有 ID(本地版 / 全域版)
+  final Map<String, List<String>> _alts = {};
+  Map<String, List<List<String>>> _statsZh = {}; // 繁中集市的詞綴表(編號和國際服相同):組別 → [id, 正規化中文] // 詞綴 ID → 同一句話的所有 ID(本地版 / 全域版)
 
   String get league => setting('league').isEmpty ? defaultLeague : setting('league');
   String get _langName => setting('lang') == 'zh-Hans' ? '简体中文' : '繁體中文';
@@ -371,6 +398,7 @@ Return ONE JSON object, nothing else:
  "rarity": "normal|magic|rare|unique",
  "name": "English name if unique, else empty string",
  "base_type": "English base type exactly as in the game, e.g. Gemini Crossbow",
+ "base_type_raw": "the base type exactly as written on the item, in the item's own language",
  "category": "one of: ${categories.join(', ')}",
  "ilvl": number or null,
  "req_level": number or null,        // the "Requires: Level N" / 需求: 等級 N line, NOT the item level
@@ -461,6 +489,16 @@ If this is not a PoE2 item, return {"error": "reason"}.''';
         }
       }
     }
+    try {
+      final z = await _cached('stats_tw.json', 'https://pathofexile.tw/api/trade2/data/stats', maxAge: const Duration(days: 3));
+      final known = {for (final g in idx.values) for (final e in g) e[0]};
+      _statsZh = {
+        for (final g in z['result'])
+          '${g['id']}': [for (final e in g['entries']) if (known.contains(e['id'])) ['${e['id']}', normZh('${e['text']}')]]
+      };
+    } catch (_) {
+      _statsZh = {}; // 抓不到就只用英文比對
+    }
     return _stats = idx;
   }
 
@@ -474,8 +512,28 @@ If this is not a PoE2 item, return {"error": "reason"}.''';
         final n = e[2];
         if ((n.length - target.length).abs() > max(14, target.length ~/ 2)) continue;
         final lev = similarity(n, target), w = wordSimilarity(n, target) * 0.97;
-        final s = lev > w ? lev : w;
+        var s = lev > w ? lev : w;
+        if (s < 1 && swappedWord(n, target)) s *= 0.8; // 只差一個關鍵詞的,多半是另一條詞綴
         if (s >= 0.6) scored.add({'id': e[0], 'text': e[1], 'score': (s * 1000).round() / 1000});
+      }
+    }
+    // 裝備上的中文原文直接對繁中詞綴表:不經過 AI 翻譯,對得上就比英文那條更可信
+    if (m.raw.isNotEmpty && RegExp(r'[\u4e00-\u9fff]').hasMatch(m.raw)) {
+      final zh = normZh(m.raw);
+      final names = {for (final g in idx.values) for (final e in g) e[0]: e[1]};
+      for (final grp in kindGroups[m.kind] ?? const ['explicit']) {
+        for (final e in _statsZh[grp] ?? const <List<String>>[]) {
+          if ((e[1].length - zh.length).abs() > 6) continue;
+          final sc = similarity(e[1], zh);
+          if (sc < 0.8) continue;
+          final score = (sc * 1000).round() / 1000 + 0.001; // 同分時中文原文優先
+          final old = scored.indexWhere((x) => x['id'] == e[0]);
+          if (old >= 0) {
+            if ((scored[old]['score'] as num) < score) scored[old]['score'] = score;
+          } else {
+            scored.add({'id': e[0], 'text': names[e[0]] ?? e[0], 'score': score});
+          }
+        }
       }
     }
     scored.sort((a, b) => (b['score'] as num).compareTo(a['score'] as num));
@@ -558,16 +616,77 @@ If this is not a PoE2 item, return {"error": "reason"}.''';
     return {};
   }
 
+  /// 中文底材名 → 英文:查 poe2db 的繁中 / 簡中類別頁(每個類別抓一次,存 30 天)。
+  Future<String?> _baseFromChinese(String? category, String raw) async {
+    final page = classPages[category];
+    if (page == null || raw.isEmpty) return null;
+    for (final lang in ['tw', 'cn']) {
+      final f = File('${cacheDir.path}/bases_${lang}_$page.json');
+      Map<String, dynamic> map = {};
+      if (f.existsSync() && DateTime.now().difference(f.lastModifiedSync()) < const Duration(days: 30)) {
+        try {
+          map = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+        } catch (_) {}
+      }
+      if (map.isEmpty) {
+        try {
+          final r = await _http.get(Uri.parse('https://poe2db.tw/$lang/$page'), headers: {'User-Agent': 'Mozilla/5.0'}).timeout(const Duration(seconds: 40));
+          final html = utf8.decode(r.bodyBytes, allowMalformed: true);
+          for (final m in RegExp(r'<a[^>]*class="[^"]*whiteitem[^"]*"[^>]*href="([^"]+)"[^>]*>([^<]{1,30})</a>').allMatches(html)) {
+            map[m[2]!.trim()] = Uri.decodeComponent(m[1]!).replaceAll('_', ' ');
+          }
+          if (map.isNotEmpty) {
+            await cacheDir.create(recursive: true);
+            await f.writeAsString(jsonEncode(map));
+          }
+        } catch (_) {}
+      }
+      final hit = map[raw.trim()];
+      if (hit != null) return '$hit';
+    }
+    return null;
+  }
+
   /// 對照集市的物品清單:名字不是已知傳奇的,就不是傳奇(AI 有時會把稀有裝備的隨機名字當成傳奇)。
   Future<void> _fixIdentity(Map<String, dynamic> item) async {
     try {
       final d = await _cached('items.json', '$tradeApi/data/items', maxAge: const Duration(days: 3));
       final uniques = <String>{};
+      final bases = <String, String>{}; // 小寫 → 集市上的正式寫法
       for (final g in d['result']) {
         for (final e in g['entries']) {
           if (e['name'] != null && (e['flags']?['unique'] == true)) uniques.add('${e['name']}'.toLowerCase());
+          if (e['type'] != null) bases['${e['type']}'.toLowerCase()] = '${e['type']}';
         }
       }
+      // 底材名要和集市的寫法完全一致才能拿來搜;對不上就找最像的,差太多就不鎖底材
+      var base = '${item['base_type'] ?? ''}'.trim();
+      var known = bases[base.toLowerCase()];
+      if (known == null) {
+        // AI 沒翻成集市認得的英文:拿裝備上的原文去查對照表
+        for (final raw in {'${item['base_type_raw'] ?? ''}'.trim(), base}) {
+          if (raw.isEmpty || !RegExp(r'[^\x00-\x7F]').hasMatch(raw)) continue;
+          final en = await _baseFromChinese(item['category'] as String?, raw);
+          if (en != null) {
+            base = en;
+            known = bases[en.toLowerCase()];
+            if (known != null) break;
+          }
+        }
+      }
+      if (known == null && base.isNotEmpty) {
+        var best = 0.0;
+        for (final e in bases.entries) {
+          final sc = similarity(e.key, base.toLowerCase());
+          if (sc > best) {
+            best = sc;
+            known = e.value;
+          }
+        }
+        if (best < 0.85) known = null;
+      }
+      item['base_known'] = known != null;
+      if (known != null) item['base_type'] = known;
       final name = '${item['name'] ?? ''}'.trim();
       if (item['rarity'] == 'unique' && !uniques.contains(name.toLowerCase())) {
         item['rarity'] = 'rare';
@@ -809,7 +928,7 @@ ${knowledgeFor(_category)}
 Write "why" and "summary" in $_langName. League: $league.''';
 
   // ------------------------------------------------------------ 第二段:搜集市 + 結論
-  Map<String, dynamic> _query(Analysis a, List<Stat> stats, bool useName, Map<String, dynamic> equipment, String status, {int? reqMax}) {
+  Map<String, dynamic> _query(Analysis a, List<Stat> stats, bool useName, Map<String, dynamic> equipment, String status, {int? reqMax, bool sameBase = false}) {
     Map<String, dynamic> one(String id, num? min) => {'id': id, if (min != null) 'value': {'min': min}};
     final q = <String, dynamic>{
       'status': {'option': status},
@@ -837,6 +956,7 @@ Write "why" and "summary" in $_langName. League: $league.''';
       q['name'] = name;
       if ('${a.item['base_type'] ?? ''}'.isNotEmpty) q['type'] = a.item['base_type'];
     } else {
+      if (sameBase) q['type'] = a.item['base_type']; // 只找同一種底材
       final tf = <String, dynamic>{};
       if (categories.contains(a.item['category'])) tf['category'] = {'option': a.item['category']};
       if (const ['rare', 'magic', 'normal'].contains(a.item['rarity'])) tf['rarity'] = {'option': 'nonunique'};
@@ -897,7 +1017,7 @@ Write "why" and "summary" in $_langName. League: $league.''';
     return (r == null || r <= 0 || r >= 65) ? null : r + 3;
   }
 
-  Future<PriceResult> evaluate(Analysis a, List<int> order, {bool useAi = true, bool useReq = true, void Function(int step)? progress}) async {
+  Future<PriceResult> evaluate(Analysis a, List<int> order, {bool useAi = true, bool useReq = true, bool useBase = true, void Function(int step)? progress}) async {
     progress?.call(3);
     _category = a.item['category'] as String?;
     final status = setting('status').isEmpty ? 'securable' : setting('status');
@@ -943,13 +1063,15 @@ Write "why" and "summary" in $_langName. League: $league.''';
         if (!order.contains(i) && a.mods[i].tier != null && (a.mods[i].tierMax ?? 0) > 0 && a.mods[i].value != null && searchable(a, i) != null && valid.contains(searchable(a, i)) && !(a.dps != null && _insideDps.hasMatch(a.mods[i].en)) && !(a.defence != null && _insideDefence.hasMatch(a.mods[i].en)) && tierGoodness(a.mods[i].tier!, a.mods[i].tierMax!) >= 0.5) i // 低階詞綴不拿來收緊
     ]..sort((x, y) => tierGoodness(a.mods[y].tier!, a.mods[y].tierMax!).compareTo(tierGoodness(a.mods[x].tier!, a.mods[x].tierMax!)));
     int? reqMax = useReq && !useName ? reqCap(a.item) : null;
+    var sameBase = useBase && !useName && a.item['base_known'] == true;
+    var baseDropped = false;
     final auto = <int>[];
     Map<String, dynamic>? good; // 上一次「件數夠」的結果,收緊過頭時退回來
     List<Stat>? goodStats;
     var tightened = false, exact = false;
-    for (var round = 0; round < 9; round++) {
+    for (var round = 0; round < 10; round++) {
       try {
-        r = (await _json('$tradeApi/search/poe2/$lg', body: _query(a, stats, useName, equipment, status, reqMax: reqMax))) as Map<String, dynamic>;
+        r = (await _json('$tradeApi/search/poe2/$lg', body: _query(a, stats, useName, equipment, status, reqMax: reqMax, sameBase: sameBase))) as Map<String, dynamic>;
       } on AppError catch (e) {
         if (useName && e.detail.contains('Unknown')) {
           useName = false; // 名稱或底材對不上,改用類別搜
@@ -1005,7 +1127,15 @@ Write "why" and "summary" in $_langName. League: $league.''';
         stats = goodStats!;
         break;
       }
-      if (stats.isEmpty && equipment.isEmpty && reqMax == null) break;
+      if (stats.isEmpty && equipment.isEmpty && reqMax == null) {
+        if (sameBase && total == 0) {
+          sameBase = false; // 同底材一件都沒有:最後才放棄底材,改成同類別
+          baseDropped = true;
+          await Future.delayed(const Duration(milliseconds: 2200));
+          continue;
+        }
+        break;
+      }
       await Future.delayed(const Duration(milliseconds: 2200));
       final req = (a.item['req_level'] as num?)?.toInt() ?? 0;
       if (reqMax != null && reqMax < req + 12) {
@@ -1058,6 +1188,7 @@ Write "why" and "summary" in $_langName. League: $league.''';
           'content': jsonEncode({
             'item': a.item,
             'why_valuable': a.summary,
+            'compared_with': sameBase ? 'listings of the SAME base type (${a.item['base_type']})' : 'listings of the same item class, any base',
             if (reqMax != null) 'compared_only_with_items_requiring_level_at_most': reqMax,
             if (a.dps != null) 'my_weapon_dps': {'pdps': a.dps!.pdps, 'edps': a.dps!.edps, 'dps': a.dps!.dps, 'compared_by': target.keys.toList()},
             if (a.defence != null) 'my_defence_at_20_quality': a.defence!.values,
@@ -1075,6 +1206,8 @@ Write "why" and "summary" in $_langName. League: $league.''';
         'https://www.pathofexile.com/trade2/search/poe2/$lg/${r['id'] ?? ''}', rates, live.isNotEmpty)
       ..eqUsed = {for (final e in equipment.entries) if (e.value is Map && e.value['min'] is num) e.key: e.value['min'] as num}
       ..reqMax = reqMax
+      ..base = sameBase ? '${a.item['base_type']}' : null
+      ..baseDropped = baseDropped
       ..instant = status == 'securable';
   }
 

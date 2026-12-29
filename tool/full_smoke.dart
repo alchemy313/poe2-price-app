@@ -18,9 +18,9 @@ Future<void> main(List<String> args) async {
     final a = args.isEmpty
         ? await e.analyze(text: text2 ?? text, progress: (s) => stdout.writeln('[${sw.elapsed.inSeconds}s] step $s'))
         : await e.analyze(image: File(args[0]).readAsBytesSync(), mime: args[0].toLowerCase().endsWith('png') ? 'png' : 'jpeg', progress: (s) => stdout.writeln('[${sw.elapsed.inSeconds}s] step $s'));
-    stdout.writeln('[${sw.elapsed.inSeconds}s] ${a.item['rarity']} ${a.item['base_type']} ${a.item['category']} ilvl ${a.item['ilvl']}');
+    stdout.writeln('[${sw.elapsed.inSeconds}s] raw=${a.item['base_type_raw']} known=${a.item['base_known']} ${a.item['rarity']} ${a.item['base_type']} ${a.item['category']} ilvl ${a.item['ilvl']}');
     for (var i = 0; i < a.mods.length; i++) {
-      stdout.writeln('  $i ${a.mods[i].kind} | ${a.mods[i].raw} | ${a.mods[i].en} | T${a.mods[i].tier}/${a.mods[i].tierMax}');
+      stdout.writeln('  $i ${a.mods[i].kind} | ${a.mods[i].raw} | ${a.mods[i].en} | T${a.mods[i].tier}/${a.mods[i].tierMax} | ${a.mods[i].candidates.isEmpty ? '-' : '${a.mods[i].candidates.first['text']} ${a.mods[i].candidates.first['score']}'}');
     }
     stdout.writeln('summary: ${a.summary}');
     stdout.writeln('TOKENS after analyze [in, cached, out, think]: ${e.usage}');
@@ -32,7 +32,7 @@ Future<void> main(List<String> args) async {
     for (final l in r.listings.take(10)) {
       stdout.writeln('   ${l.amount} ${l.currency} ≈ ${l.exalted?.round()} ex | ${l.name} | ilvl ${l.ilvl} | p${l.pdps} e${l.edps} = ${l.dps} | ar ${l.ar} ev ${l.ev} es ${l.es}');
     }
-    stdout.writeln('weapon: ${a.item['weapon']} quality ${a.item['quality']} | DPS p=${a.dps?.pdps} e=${a.dps?.edps} total=${a.dps?.dps} | defence ${a.defence?.values} raw ${a.defence?.raw} | filters ${r.eqUsed} | req ${a.item['req_level']} -> max ${r.reqMax}');
+    stdout.writeln('weapon: ${a.item['weapon']} quality ${a.item['quality']} | DPS p=${a.dps?.pdps} e=${a.dps?.edps} total=${a.dps?.dps} | defence ${a.defence?.values} raw ${a.defence?.raw} | filters ${r.eqUsed} | req ${a.item['req_level']} -> max ${r.reqMax} | base ${r.base} dropped ${r.baseDropped}');
     stdout.writeln('TOKENS total [in, cached, out, think]: ${e.usage}  cost≈\$${((e.usage[0] * 0.3 + e.usage[1] * 0.006 + e.usage[2] * 1.2) / 1e6).toStringAsFixed(5)} (peak price)');
     final v = r.verdict;
     stdout.writeln('verdict: ${v?.listPrice} | ${v?.quickPrice} | ${v?.confidence} | ${v?.reason} | ${v?.warning}');
