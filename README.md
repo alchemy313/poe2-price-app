@@ -6,10 +6,11 @@
 
 ## 下載
 
-到 [Releases](../../releases/latest) 下載 `PoE2Price-windows.zip`,整個解壓到一個資料夾,雙擊 `poe2_price.exe`。
+到 [Releases](../../releases/latest) 下載 **`PoE2Price.exe`**,雙擊就能用,不用安裝。
 
-- 旁邊的 dll 和 `data` 資料夾不能刪,也不能只把 exe 單獨拿走
-- 程式沒有數位簽章,第一次開如果被 Windows 安全中心攔住,點「其他資訊 → 仍要執行」
+- 它是自解壓的單一檔案:每次啟動會先把程式解到暫存資料夾再開,所以啟動比一般程式慢一兩秒
+- 程式沒有數位簽章,第一次開如果被 Windows 安全中心攔住,點「其他資訊 → 仍要執行」;少數防毒軟體會對自解壓程式誤報
+- 不想用自解壓版的話,下載 `PoE2Price-windows.zip`,整個解壓後雙擊裡面的 `poe2_price.exe`(旁邊的 dll 和 `data` 資料夾不能刪)
 - macOS 版要自己編譯,見最下面
 
 ## 怎麼用

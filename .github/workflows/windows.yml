@@ -22,14 +22,34 @@ jobs:
       - name: Package
         shell: pwsh
         run: Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath PoE2Price-windows.zip
+      # 單一 exe:用 7-Zip 的自解壓模組把整個資料夾包起來,雙擊後解到暫存區並啟動程式
+      - name: Single-file exe
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://www.7-zip.org/a/lzma2501.7z -OutFile lzma.7z
+          7z x lzma.7z -olzma bin/7zSD.sfx -y | Out-Null
+          7z a -t7z -mx=7 app.7z .\build\windows\x64\runner\Release\* | Out-Null
+          Set-Content -Path sfx.txt -Encoding utf8 -Value ';!@Install@!UTF-8!', 'RunProgram="poe2_price.exe"', 'GUIMode="2"', ';!@InstallEnd@!'
+          cmd /c copy /b lzma\bin\7zSD.sfx + sfx.txt + app.7z PoE2Price.exe
+          Get-Item PoE2Price.exe, PoE2Price-windows.zip | Format-Table Name, Length
+      - name: Start-up check (single-file exe)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Start-Process -FilePath .\PoE2Price.exe
+          Start-Sleep -Seconds 25
+          $p = Get-Process poe2_price -ErrorAction SilentlyContinue
+          if ($p) { Write-Host "STARTUP OK: poe2_price is running (pid $($p.Id))"; $p | Stop-Process -Force } else { Write-Host "STARTUP FAILED: poe2_price is not running"; exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: PoE2Price-windows
-          path: PoE2Price-windows.zip
+          path: |
+            PoE2Price.exe
+            PoE2Price-windows.zip
       # 推送 v 開頭的標籤時,把壓縮檔發佈成 Release
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" PoE2Price-windows.zip --title "${{ github.ref_name }}" --generate-notes
+        run: gh release create "${{ github.ref_name }}" PoE2Price.exe PoE2Price-windows.zip --title "${{ github.ref_name }}" --generate-notes
