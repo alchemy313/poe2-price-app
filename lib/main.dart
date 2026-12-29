@@ -680,7 +680,7 @@ class ResultPane extends StatelessWidget {
           child: IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [box(t('list'), v.listPrice, size: 24, flex: 12), box(t('quick'), v.quickPrice, color: cTxt, size: 19), box(t('conf'), v.confidence.isEmpty ? '?' : v.confidence, color: cc, size: 19, flex: 6)]))));
       children.add(Bar(color: cRow2, pad: const EdgeInsets.all(10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(v.reason),
-        if (v.warning.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text('⚠ ${v.warning}', style: const TextStyle(color: cWarn, fontSize: 12.5))),
+        if (v.warning.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text('※ ${v.warning}', style: const TextStyle(color: cWarn, fontSize: 12.5))),
       ])));
     } else if (ps.isNotEmpty) {
       children.add(Padding(
@@ -870,7 +870,7 @@ class _SettingsState extends State<SettingsDialog> {
         isDense: true,
         underline: const SizedBox(),
         dropdownColor: cRow,
-        style: const TextStyle(fontSize: 13, color: cTxt),
+        style: const TextStyle(fontSize: 13, color: cTxt, fontFamilyFallback: fallbackFonts),
         iconEnabledColor: cDim,
         padding: const EdgeInsets.symmetric(vertical: 7),
         items: [for (final x in items) DropdownMenuItem(value: x, child: Text(x))],

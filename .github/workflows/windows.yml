@@ -2,9 +2,10 @@ name: Windows build
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -25,3 +26,10 @@ jobs:
         with:
           name: PoE2Price-windows
           path: PoE2Price-windows.zip
+      # 推送 v 開頭的標籤時,把壓縮檔發佈成 Release
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" PoE2Price-windows.zip --title "${{ github.ref_name }}" --generate-notes
